@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#07111f">
+<title>JARVIS — Assistente pessoal</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 25%,#123d58,#07111f 58%,#03070d);color:#eaf8ff;font-family:system-ui,Arial,sans-serif;display:grid;place-items:center;padding:22px}
+main{width:min(100%,520px);text-align:center}.orb{width:154px;height:154px;border:2px solid #42d9ff;border-radius:50%;margin:12px auto 22px;display:grid;place-items:center;box-shadow:0 0 22px #19bfff66,inset 0 0 28px #19bfff33;position:relative}
+.orb:before,.orb:after{content:"";position:absolute;border:1px solid #42d9ff88;border-radius:50%;inset:12px}.orb:after{inset:27px;border-style:dashed;animation:spin 18s linear infinite}
+.core{width:65px;height:65px;border-radius:50%;background:radial-gradient(circle,#e9ffff,#35cfff 38%,#0878a8 72%);box-shadow:0 0 32px #38d8ff;transition:transform .2s}
+.listening .core{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.25)}}
+@keyframes spin{to{transform:rotate(360deg)}}h1{letter-spacing:.24em;font-size:25px;margin:0}small{color:#8db8ca;letter-spacing:.12em}.status{margin:20px auto 12px;color:#70dfff;min-height:24px}
+button{border:1px solid #37cfff;background:#0b3046;color:#effcff;border-radius:14px;padding:14px 20px;font-size:16px;font-weight:650;margin:6px;box-shadow:0 0 16px #13baff22;cursor:pointer}button:active{transform:scale(.98)}button.primary{background:#087ca6}.panel{margin-top:18px;text-align:left;background:#081a29cc;border:1px solid #1b526a;border-radius:16px;padding:16px;min-height:112px;line-height:1.5}.label{color:#7acde7;font-size:12px;letter-spacing:.12em}.reply{margin-top:8px;white-space:pre-wrap}.hint{color:#9ab7c6;font-size:13px;line-height:1.5;margin:16px auto;max-width:420px}
+.typed{display:flex;gap:8px;margin-top:14px}.typed input{flex:1;min-width:0;border:1px solid #1b526a;background:#081a29;color:#eaf8ff;border-radius:12px;padding:12px;font-size:15px}.typed button{margin:0;padding:12px 16px}
+</style>
+</head>
+<body>
+<main>
+  <div class="orb" id="orb"><div class="core"></div></div>
+  <h1>J.A.R.V.I.S.</h1><small>ASSISTENTE PESSOAL</small>
+  <div class="status" id="status">Sistema pronto.</div>
+  <button class="primary" id="listen">🎙️ Falar com o Jarvis</button>
+  <button id="stop">Parar voz</button>
+  <div class="typed"><input id="text" placeholder="Ou digite um comando…" autocomplete="off"><button id="send">Enviar</button></div>
+  <div class="panel"><div class="label">VOCÊ DISSE</div><div class="reply" id="heard">Toque no botão e diga um comando.</div></div>
+  <div class="panel"><div class="label">JARVIS</div><div class="reply" id="answer">Olá! Estou pronto para ajudar.</div></div>
+  <p class="hint">Experimente: “que horas são?”, “que dia é hoje?”, “timer de 5 minutos”, “anote comprar leite”, “minhas notas”, “como está o clima?”, “pesquise receita de bolo”, “conte uma piada” ou “abra o YouTube”.</p>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const statusEl=$('#status'),heardEl=$('#heard'),answerEl=$('#answer'),orb=$('#orb');
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let recognition=null;
+
+/* ---------- utilidades ---------- */
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\w\s]/g,' ').replace(/\s+/g,' ').trim();
+const has=(q,re)=>re.test(q);
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+function speak(text){
+  answerEl.textContent=text;
+  if(!('speechSynthesis' in window))return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text);u.lang='pt-BR';u.rate=1;u.pitch=.95;
+  speechSynthesis.speak(u);
+}
+const NUMS={um:1,uma:1,dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10,quinze:15,vinte:20,trinta:30,quarenta:40,cinquenta:50,sessenta:60,meia:.5};
+function parseDuration(q){
+  const m=q.match(/(\d+|[a-z]+)\s*(segundos?|minutos?|horas?)/);
+  if(!m)return null;
+  let n=/^\d+$/.test(m[1])?+m[1]:NUMS[m[1]];
+  if(!n)return null;
+  const u=m[2][0];
+  return {ms:n*(u==='s'?1000:u==='m'?60000:3600000),label:`${n} ${m[2]}`};
+}
+
+/* ---------- notas e timers ---------- */
+function loadNotes(){try{return JSON.parse(localStorage.getItem('jarvis_notas')||'[]')}catch(e){return[]}}
+function saveNotes(n){try{localStorage.setItem('jarvis_notas',JSON.stringify(n))}catch(e){}}
+const timers=[];
+
+/* ---------- clima ---------- */
+function weather(){
+  if(!navigator.geolocation){speak('Este navegador não permite acessar a localização.');return}
+  speak('Buscando o clima…');
+  navigator.geolocation.getCurrentPosition(async p=>{
+    try{
+      const {latitude:la,longitude:lo}=p.coords;
+      const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`);
+      const d=await r.json();
+      const c=d.current.weather_code;
+      const desc=c===0?'céu limpo':c<4?'parcialmente nublado':c<50?'neblina':c<70?'chuva':c<80?'neve':c<90?'pancadas de chuva':'tempestade';
+      speak(`Agora faz ${Math.round(d.current.temperature_2m)} graus, com ${desc}. Hoje a máxima é ${Math.round(d.daily.temperature_2m_max[0])} e a mínima ${Math.round(d.daily.temperature_2m_min[0])}, com ${d.daily.precipitation_probability_max[0]}% de chance de chuva.`);
+    }catch(e){speak('Não consegui obter o clima agora. Verifique a conexão.')}
+  },()=>speak('Preciso da permissão de localização para dizer o clima.'));
+}
+
+/* ---------- conteúdo ---------- */
+const CURIOSIDADES=['Os polvos têm três corações e sangue azulado.','O mel nunca estraga: potes com milhares de anos ainda eram comestíveis.','Bananas são levemente radioativas por causa do potássio.','Um dia em Vênus dura mais que um ano em Vênus.','As formigas não têm pulmões; respiram por pequenos orifícios no corpo.','O coração de um camarão fica na cabeça.'];
+const PIADAS=['Por que o computador foi ao médico? Porque estava com vírus!','O que o zero disse para o oito? Belo cinto!','Por que o livro de matemática ficou triste? Porque tinha muitos problemas.','Qual é o café mais perigoso? O ex-presso.'];
+
+/* ---------- cérebro ---------- */
+function respond(raw){
+  const q=norm(raw);let m;
+  if(!q){speak('Não entendi, pode repetir?');return}
+
+  // timers
+  if(has(q,/\b(cancel\w*|pare|para)\b.*\b(timer|temporizador|cronometro)\b/)){
+    timers.splice(0).forEach(t=>clearTimeout(t));return speak('Timers cancelados.')}
+  if(has(q,/\b(timer|temporizador|cronometro|daqui a|me avise em|me lembre em)\b/)){
+    const d=parseDuration(q);
+    if(!d)return speak('Quanto tempo? Diga, por exemplo, timer de 5 minutos.');
+    timers.push(setTimeout(()=>speak(`Seu timer de ${d.label} terminou!`),d.ms));
+    return speak(`Timer de ${d.label} iniciado.`);
+  }
+
+  // notas
+  if(m=q.match(/^(anote|anota|anotar|lembrete|salve|salvar nota)\s+(que\s+)?(.+)/)){
+    const n=loadNotes();n.push(raw.replace(/^\S+\s+(que\s+)?/i,'').trim());saveNotes(n);
+    return speak('Anotado.');
+  }
+  if(has(q,/\b(apague|apagar|limpe|limpar|delete)\b.*\bnotas?\b/)){saveNotes([]);return speak('Notas apagadas.')}
+  if(has(q,/\b(minhas notas|ler notas|leia (as )?notas|quais (sao )?(as )?minhas notas|notas)\b/)){
+    const n=loadNotes();
+    return speak(n.length?'Suas notas:\n'+n.map((x,i)=>`${i+1}. ${x}`).join('\n'):'Você ainda não tem notas.');
+  }
+
+  // clima
+  if(has(q,/\b(clima|tempo (hoje|agora|la fora)|previsao|temperatura|vai chover)\b/))return weather();
+
+  // pesquisa e sites
+  if(m=q.match(/^(pesquise|pesquisa|busque|procure|google)\s+(por\s+|sobre\s+)?(.+)/)){
+    const term=m[3];speak(`Pesquisando ${term}.`);
+    window.open('https://www.google.com/search?q='+encodeURIComponent(term),'_blank');return;
+  }
+  if(has(q,/\byoutube\b/)){speak('Abrindo o YouTube.');window.open('https://www.youtube.com','_blank');return}
+  if(has(q,/\b(abra|abrir|abre)\b.*\bgoogle\b|^google$/)){speak('Abrindo o Google.');window.open('https://www.google.com','_blank');return}
+
+  // data e hora
+  if(has(q,/\b(que horas|horas|hora)\b/)&&!has(q,/\bagora mesmo\b/))
+    return speak('Agora são '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+'.');
+  if(has(q,/\b(que dia|data|dia da semana|dia e hoje|hoje e)\b/))
+    return speak('Hoje é '+new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+'.');
+
+  // conversa
+  if(has(q,/\b(bom dia|boa tarde|boa noite|oi|ola)\b/)){
+    const h=new Date().getHours();
+    return speak((h<12?'Bom dia':h<18?'Boa tarde':'Boa noite')+'! Como posso ajudar?');
+  }
+  if(has(q,/\bcuriosidade\b/))return speak('Uma curiosidade:
